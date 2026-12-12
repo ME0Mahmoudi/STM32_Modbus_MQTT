@@ -48,3 +48,85 @@ uint8_t Modbus_BuildReadRequest(
 
     return 8;
 }
+
+Modbus_Status Modbus_ParseReadResponse(
+    uint8_t expected_slave,
+    uint16_t expected_quantity,
+    const uint8_t *response,
+    uint16_t response_length,
+    uint16_t *registers,
+    uint8_t *exception_code
+)
+{
+    if (response == 0 || registers == 0 ||
+        expected_quantity == 0 || expected_quantity > 125)
+    {
+        return MODBUS_INVALID_ARGUMENT;
+    }
+
+    if (response_length < 5)
+    {
+        return MODBUS_INVALID_LENGTH;
+    }
+
+    if (response[0] != expected_slave)
+    {
+        return MODBUS_INVALID_SLAVE;
+    }
+
+    // Validate CRC
+    uint16_t received_crc =
+        response[response_length - 2] |
+        ((uint16_t)response[response_length - 1] << 8);
+
+    uint16_t calculated_crc =
+        Modbus_CRC16((uint8_t *)response, response_length - 2);
+
+    if (received_crc != calculated_crc)
+    {
+        return MODBUS_CRC_ERROR;
+    }
+
+    // Check Modbus exception response
+    if (response[1] == 0x83)
+    {
+        if (response_length != 5)
+        {
+            return MODBUS_INVALID_LENGTH;
+        }
+
+        if (exception_code != 0)
+        {
+            *exception_code = response[2];
+        }
+
+        return MODBUS_EXCEPTION;
+    }
+
+    if (response[1] != 0x03)
+    {
+        return MODBUS_INVALID_FUNCTION;
+    }
+
+    uint16_t expected_length = 5 + (expected_quantity * 2);
+
+    if (response_length != expected_length)
+    {
+        return MODBUS_INVALID_LENGTH;
+    }
+
+    if (response[2] != expected_quantity * 2)
+    {
+        return MODBUS_INVALID_BYTE_COUNT;
+    }
+
+    // Extract 16-bit registers
+    for (uint16_t i = 0; i < expected_quantity; i++)
+    {
+        registers[i] =
+            ((uint16_t)response[3 + i * 2] << 8) |
+            response[4 + i * 2];
+    }
+
+    return MODBUS_OK;
+}
