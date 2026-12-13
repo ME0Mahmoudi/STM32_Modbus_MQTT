@@ -44,7 +44,11 @@ UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
+volatile uint16_t g_temperature = 0;
+volatile uint16_t g_voltage_raw = 0;
+volatile uint16_t g_device_status = 0;
 
+volatile uint8_t g_modbus_status = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -93,10 +97,6 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-  uint8_t request[8];
-
-  uint8_t request_length =
-		  Modbus_BuildReadRequest(1, 0, 2, request);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -106,6 +106,84 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+	  uint8_t request[8];
+	  uint8_t response[11];
+
+	  uint16_t registers[3];
+	  uint8_t exception_code = 0;
+
+	  uint8_t request_length;
+	  uint8_t response_length = 0;
+	  uint8_t remaining_length;
+
+	  request_length = Modbus_BuildReadRequest(
+	      1,
+	      0,
+	      3,
+	      request
+	  );
+
+	  if (request_length == 8)
+	  {
+	      if (HAL_UART_Transmit(
+	              &huart2,
+	              request,
+	              request_length,
+	              1000
+	          ) == HAL_OK)
+	      {
+	          if (HAL_UART_Receive(
+	                  &huart2,
+	                  response,
+	                  3,
+	                  1000
+	              ) == HAL_OK)
+	          {
+	              if (response[1] == 0x83)
+	              {
+	                  remaining_length = 2;
+	              }
+	              else if (response[1] == 0x03 &&
+	                       response[2] <= 6)
+	              {
+	                  remaining_length = response[2] + 2;
+	              }
+	              else
+	              {
+	                  remaining_length = 0;
+	              }
+
+	              if (remaining_length > 0 &&
+	                  HAL_UART_Receive(
+	                      &huart2,
+	                      &response[3],
+	                      remaining_length,
+	                      1000
+	                  ) == HAL_OK)
+	              {
+	                  response_length = 3 + remaining_length;
+
+	                  g_modbus_status = Modbus_ParseReadResponse(
+	                      1,
+	                      3,
+	                      response,
+	                      response_length,
+	                      registers,
+	                      &exception_code
+	                  );
+
+	                  if (g_modbus_status == MODBUS_OK)
+	                  {
+	                      g_temperature = registers[0];
+	                      g_voltage_raw = registers[1];
+	                      g_device_status = registers[2];
+	                  }
+	              }
+	          }
+	      }
+	  }
+
+	  HAL_Delay(1000);
   }
   /* USER CODE END 3 */
 }
