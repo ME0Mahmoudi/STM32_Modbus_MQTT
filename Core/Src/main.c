@@ -24,6 +24,7 @@
 #include "modbus.h"
 #include "sim800.h"
 #include <string.h>
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -56,6 +57,13 @@ char sim800_response[128];
 SIM800_Status sim800_status;
 
 uint8_t sim800_ready = 0;
+
+#define SIM800_APN       "YOUR_APN" // بعدا باید با apn اپراتور سیم کارت جایگزین بشه
+#define MQTT_SERVER      "test.mosquitto.org:1883"
+#define MQTT_CLIENT_ID   "stm32-device001"
+#define MQTT_TOPIC       "interview-demo/device001/telemetry"
+
+uint8_t mqtt_connected = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -152,6 +160,95 @@ int main(void)
       sim800_ready = 1;
   }
 
+  //------- MQTT
+
+  if (sim800_ready)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1,
+          "AT+SAPBR=3,1,\"Contype\",\"GPRS\"",
+          "OK", sim800_response, sizeof(sim800_response), 5000
+      );
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SAPBR=3,1,\"APN\",\"" SIM800_APN "\"",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SAPBR=1,1",
+              "OK", sim800_response, sizeof(sim800_response), 15000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SAPBR=2,1",
+              "+SAPBR: 1,1,",
+              sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"CID\",1",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"URL\",\"" MQTT_SERVER "\"",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"CLIENTID\",\"" MQTT_CLIENT_ID "\"",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"CLEANSS\",1",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONN",
+              "OK", sim800_response, sizeof(sim800_response), 30000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          mqtt_connected = 1;
+      }
+  }
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -232,6 +329,39 @@ int main(void)
 	                      g_temperature = registers[0];
 	                      g_voltage_raw = registers[1];
 	                      g_device_status = registers[2];
+
+	                      if (mqtt_connected)
+	                      {
+	                          char payload[128];
+	                          char publish_command[256];
+
+	                          snprintf(
+	                              payload,
+	                              sizeof(payload),
+	                              "temperature=%u,voltage=%u.%u,status=%u",
+	                              (unsigned int)g_temperature,
+	                              (unsigned int)(g_voltage_raw / 10),
+	                              (unsigned int)(g_voltage_raw % 10),
+	                              (unsigned int)g_device_status
+	                          );
+
+	                          snprintf(
+	                              publish_command,
+	                              sizeof(publish_command),
+	                              "AT+SMPUB=\"%s\",1,0,\"%s\"",
+	                              MQTT_TOPIC,
+	                              payload
+	                          );
+
+	                          sim800_status = SIM800_SendCommand(
+	                              &huart1,
+	                              publish_command,
+	                              "+SMPUB:",
+	                              sim800_response,
+	                              sizeof(sim800_response),
+	                              10000
+	                          );
+	                      }
 	                  }
 	              }
 	          }
