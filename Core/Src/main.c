@@ -22,6 +22,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "modbus.h"
+#include "sim800.h"
+#include <string.h>
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -44,7 +47,23 @@ UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
+volatile uint16_t g_temperature = 0;
+volatile uint16_t g_voltage_raw = 0;
+volatile uint16_t g_device_status = 0;
 
+volatile uint8_t g_modbus_status = 0;
+
+char sim800_response[128];
+SIM800_Status sim800_status;
+
+uint8_t sim800_ready = 0;
+
+#define SIM800_APN       "YOUR_APN" // بعدا باید با apn اپراتور سیم کارت جایگزین بشه
+#define MQTT_SERVER      "test.mosquitto.org:1883"
+#define MQTT_CLIENT_ID   "stm32-device001"
+#define MQTT_TOPIC       "interview-demo/device001/telemetry"
+
+uint8_t mqtt_connected = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -93,10 +112,143 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-  uint8_t request[8];
+  /* 1. Check AT communication */
+  sim800_status = SIM800_SendCommand(
+      &huart1, "AT", "OK",
+      sim800_response, sizeof(sim800_response), 2000
+  );
 
-  uint8_t request_length =
-		  Modbus_BuildReadRequest(1, 0, 2, request);
+  /* 2. Check SIM card */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1, "AT+CPIN?", "+CPIN: READY",
+          sim800_response, sizeof(sim800_response), 3000
+      );
+  }
+
+  /* 3. Check network registration */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1, "AT+CREG?", "+CREG:",
+          sim800_response, sizeof(sim800_response), 3000
+      );
+
+      if (sim800_status == SIM800_OK)
+      {
+          if (strstr(sim800_response, ",1") == NULL &&
+              strstr(sim800_response, ",5") == NULL)
+          {
+              sim800_status = SIM800_ERROR;
+          }
+      }
+  }
+
+  /* 4. Check GPRS attachment */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1, "AT+CGATT?", "+CGATT: 1",
+          sim800_response, sizeof(sim800_response), 5000
+      );
+  }
+
+  /* All checks passed */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_ready = 1;
+  }
+
+  //------- MQTT
+
+  if (sim800_ready)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1,
+          "AT+SAPBR=3,1,\"Contype\",\"GPRS\"",
+          "OK", sim800_response, sizeof(sim800_response), 5000
+      );
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SAPBR=3,1,\"APN\",\"" SIM800_APN "\"",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SAPBR=1,1",
+              "OK", sim800_response, sizeof(sim800_response), 15000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SAPBR=2,1",
+              "+SAPBR: 1,1,",
+              sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"CID\",1",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"URL\",\"" MQTT_SERVER "\"",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"CLIENTID\",\"" MQTT_CLIENT_ID "\"",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONF=\"CLEANSS\",1",
+              "OK", sim800_response, sizeof(sim800_response), 5000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          sim800_status = SIM800_SendCommand(
+              &huart1,
+              "AT+SMCONN",
+              "OK", sim800_response, sizeof(sim800_response), 30000
+          );
+      }
+
+      if (sim800_status == SIM800_OK)
+      {
+          mqtt_connected = 1;
+      }
+  }
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -106,6 +258,117 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+	  uint8_t request[8];
+	  uint8_t response[11];
+
+	  uint16_t registers[3];
+	  uint8_t exception_code = 0;
+
+	  uint8_t request_length;
+	  uint8_t response_length = 0;
+	  uint8_t remaining_length;
+
+	  request_length = Modbus_BuildReadRequest(
+	      1,
+	      0,
+	      3,
+	      request
+	  );
+
+	  if (request_length == 8)
+	  {
+	      if (HAL_UART_Transmit(
+	              &huart2,
+	              request,
+	              request_length,
+	              1000
+	          ) == HAL_OK)
+	      {
+	          if (HAL_UART_Receive(
+	                  &huart2,
+	                  response,
+	                  3,
+	                  1000
+	              ) == HAL_OK)
+	          {
+	              if (response[1] == 0x83)
+	              {
+	                  remaining_length = 2;
+	              }
+	              else if (response[1] == 0x03 &&
+	                       response[2] <= 6)
+	              {
+	                  remaining_length = response[2] + 2;
+	              }
+	              else
+	              {
+	                  remaining_length = 0;
+	              }
+
+	              if (remaining_length > 0 &&
+	                  HAL_UART_Receive(
+	                      &huart2,
+	                      &response[3],
+	                      remaining_length,
+	                      1000
+	                  ) == HAL_OK)
+	              {
+	                  response_length = 3 + remaining_length;
+
+	                  g_modbus_status = Modbus_ParseReadResponse(
+	                      1,
+	                      3,
+	                      response,
+	                      response_length,
+	                      registers,
+	                      &exception_code
+	                  );
+
+	                  if (g_modbus_status == MODBUS_OK)
+	                  {
+	                      g_temperature = registers[0];
+	                      g_voltage_raw = registers[1];
+	                      g_device_status = registers[2];
+
+	                      if (mqtt_connected)
+	                      {
+	                          char payload[128];
+	                          char publish_command[256];
+
+	                          snprintf(
+	                              payload,
+	                              sizeof(payload),
+	                              "temperature=%u,voltage=%u.%u,status=%u",
+	                              (unsigned int)g_temperature,
+	                              (unsigned int)(g_voltage_raw / 10),
+	                              (unsigned int)(g_voltage_raw % 10),
+	                              (unsigned int)g_device_status
+	                          );
+
+	                          snprintf(
+	                              publish_command,
+	                              sizeof(publish_command),
+	                              "AT+SMPUB=\"%s\",1,0,\"%s\"",
+	                              MQTT_TOPIC,
+	                              payload
+	                          );
+
+	                          sim800_status = SIM800_SendCommand(
+	                              &huart1,
+	                              publish_command,
+	                              "+SMPUB:",
+	                              sim800_response,
+	                              sizeof(sim800_response),
+	                              10000
+	                          );
+	                      }
+	                  }
+	              }
+	          }
+	      }
+	  }
+
+	  HAL_Delay(1000);
   }
   /* USER CODE END 3 */
 }
