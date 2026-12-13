@@ -22,6 +22,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "modbus.h"
+#include "sim800.h"
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -49,6 +51,11 @@ volatile uint16_t g_voltage_raw = 0;
 volatile uint16_t g_device_status = 0;
 
 volatile uint8_t g_modbus_status = 0;
+
+char sim800_response[128];
+SIM800_Status sim800_status;
+
+uint8_t sim800_ready = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -97,6 +104,54 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
+  /* 1. Check AT communication */
+  sim800_status = SIM800_SendCommand(
+      &huart1, "AT", "OK",
+      sim800_response, sizeof(sim800_response), 2000
+  );
+
+  /* 2. Check SIM card */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1, "AT+CPIN?", "+CPIN: READY",
+          sim800_response, sizeof(sim800_response), 3000
+      );
+  }
+
+  /* 3. Check network registration */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1, "AT+CREG?", "+CREG:",
+          sim800_response, sizeof(sim800_response), 3000
+      );
+
+      if (sim800_status == SIM800_OK)
+      {
+          if (strstr(sim800_response, ",1") == NULL &&
+              strstr(sim800_response, ",5") == NULL)
+          {
+              sim800_status = SIM800_ERROR;
+          }
+      }
+  }
+
+  /* 4. Check GPRS attachment */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_status = SIM800_SendCommand(
+          &huart1, "AT+CGATT?", "+CGATT: 1",
+          sim800_response, sizeof(sim800_response), 5000
+      );
+  }
+
+  /* All checks passed */
+  if (sim800_status == SIM800_OK)
+  {
+      sim800_ready = 1;
+  }
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
